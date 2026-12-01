@@ -85,21 +85,34 @@ function related(items:Evidence[],pair:Pair):AgentResult {
     sources:sources.map(item=>({title:item.title,url:item.url,supports:"涉及这两个主题，请结合原帖判断它们的具体联系。"}))}};
 }
 
+function parseDecision(content:string):z.infer<typeof decision> {
+  const candidates=[content.trim(),...Array.from(content.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi),match=>match[1])];
+  const first=content.indexOf("{"),last=content.lastIndexOf("}");
+  if(first>=0&&last>first) candidates.push(content.slice(first,last+1));
+  for(const candidate of candidates) {
+    try {
+      const parsed=decision.safeParse(JSON.parse(candidate));
+      if(parsed.success) return parsed.data;
+    } catch {
+      // Some replies include explanatory text around an otherwise valid object.
+    }
+  }
+  throw new Error("Invalid Zhihu model reply");
+}
+
 async function judge(pair:Pair,items:Evidence[],queries:string[],canSearch:boolean,secret:string,model:string) {
   const response=await fetch("https://developer.zhihu.com/v1/chat/completions",{
     method:"POST",headers:{Authorization:"Bearer "+secret,"X-Request-Timestamp":String(Math.floor(Date.now()/1000)),"Content-Type":"application/json"},cache:"no-store",signal:AbortSignal.timeout(8500),
     body:JSON.stringify({model,stream:false,messages:[
       {role:"system",content:instructions},
-      {role:"user",content:JSON.stringify({pair:pair.map(({name,context})=>({name,context})),queries,canSearch,items:items.map(({id,title,excerpt})=>({id,title,excerpt}))})},
+      {role:"user",content:JSON.stringify({task:"请按要求只返回 action JSON 对象，不要写标题、说明或引用标记。证据不足时只返回 {\"action\":\"stop\"}。",pair:pair.map(({name,context})=>({name,context})),queries,canSearch,items:items.map(({id,title,excerpt})=>({id,title,excerpt}))})},
     ]}),
   });
   if(!response.ok) throw new Error("Model unavailable");
   const payload=await response.json();
   const content:unknown=payload.choices?.[0]?.message?.content;
   if(typeof content!=="string") throw new Error("Missing Zhihu model reply");
-  const trimmed=content.trim();
-  const fenced=/^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
-  return decision.parse(JSON.parse(fenced?.[1]??trimmed));
+  return parseDecision(content);
 }
 
 function buildDiscovery(answer:Extract<z.infer<typeof decision>,{action:"finish"}>,items:Evidence[],pair:Pair,key:string):Discovery|null {
