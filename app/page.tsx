@@ -7,10 +7,11 @@ import { cards, pairKey, type Card, type Discovery } from "../lib/types";
 import { recipes } from "../lib/recipes";
 import { relatedRecipes } from "../lib/related";
 import { searchQueries } from "../lib/search";
+import { agentProgress, readAgentResult, type AgentPhase } from "../lib/agent-events";
 import { connectLocally } from "../lib/associations";
 import { addToCanvas, arrange, starterPosition, cleanup, fresh, type Graph, type Point, type Scope, type Snapshot } from "../lib/graph";
 
-const modes = {live:"实时探索",curated:"已验证发现",related:"知乎相关讨论",association:"探索联想 · 待核实"};
+const modes = {live:"Agent 检索结果",curated:"已验证发现",related:"知乎相关讨论",association:"探索联想 · 待核实"};
 const knownRecipes=[...recipes,...relatedRecipes];
 const icons: Record<string,LucideIcon> = {headphones:Headphones,plane:Plane,moon:Moon,phone:Smartphone,kettle:Coffee,drop:Droplet,citrus:Citrus,cloud:Cloud,alarm:Radar,wave:AudioLines,ear:Ear,music:Music,sun:Sun,flask:FlaskConical};
 function CardIcon({card}: {card:Card}) {
@@ -57,6 +58,7 @@ export default function Workbench() {
   const [entryName,setEntryName] = useState("");
   const [context,setContext] = useState("");
   const [live,setLive] = useState(true);
+  const [agentPhase,setAgentPhase] = useState<AgentPhase>();
   const scopeLabels:Record<Scope,string> = {selected:"仅勾选节点",branch:"勾选节点及后续合成",unlinked:"画布上的孤立节点",all:"当前画布全部节点"};
   const busy = status === "searching" || status === "judging";
   useEffect(()=>{
@@ -149,8 +151,9 @@ export default function Workbench() {
     try {
       if(!curated && live) {
         setStatus("searching");
-        const response=await fetch("/api/synthesize",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pair:[first,second]}),signal:AbortSignal.timeout(24000)});
-        const payload=await response.json();
+        setAgentPhase("search");
+        const response=await fetch("/api/synthesize",{method:"POST",headers:{"Content-Type":"application/json",Accept:"application/x-ndjson"},body:JSON.stringify({pair:[first,second]}),signal:AbortSignal.timeout(34000)});
+        const payload=await readAgentResult(response,setAgentPhase);
         if(response.ok && payload.status==="found") result=payload.discovery;
         else notice=payload.status==="empty"?"知乎摘要暂未支持直接关联，已保留探索角度。":payload.status==="offline"?"实时检索尚未配置，已用本地联想。":"实时检索暂时不可用，已用本地联想。";
       } else {
@@ -161,6 +164,7 @@ export default function Workbench() {
       notice="实时检索暂时不可用，已用本地联想。";
     } finally {
       running.current=false;
+      setAgentPhase(undefined);
     }
     const item=original?{...result,card:{...result.card,id:original.card.id}}:result;
     setState(old=>addToCanvas({
@@ -224,7 +228,7 @@ export default function Workbench() {
           })}</div>
           <button className="primary" onClick={()=>void synthesize()} disabled={selected.length!==2||busy}><Sparkles size={17}/>{busy?"探索中":"合成"}</button>
           <label className="live-toggle"><input type="checkbox" checked={live} disabled={busy} onChange={e=>setLive(e.target.checked)}/>先尝试知乎检索</label>
-          <p role="status" className={`mix-status ${status}`}>{messages[status]}</p>
+          <p role="status" className={`mix-status ${status}`}>{status==="searching"&&agentPhase?agentProgress[agentPhase]:messages[status]}</p>
         </div>
         <section className="library" aria-label="卡库">
           <div className="tabs"><button className="add-card" disabled={busy} onClick={()=>{setEntryName("");setContext("");setManagement("new");}}><Plus size={16}/>自建卡片</button><button aria-pressed={tab==="cards"} onClick={()=>setTab("cards")}><Box size={16}/>卡库 <small>{catalog.length}</small></button><button aria-pressed={tab==="saved"} onClick={()=>setTab("saved")}><Bookmark size={16}/>收藏 <small>{state.saved.length}</small></button></div>
